@@ -1,7 +1,16 @@
 defmodule Zoi.FormDataTest do
   use ExUnit.Case, async: true
 
+  alias Phoenix.HTML.Form
   alias Phoenix.HTML.FormData
+
+  defmodule TestAddress do
+    defstruct [:street, :city]
+  end
+
+  defmodule TestUser do
+    defstruct [:name, :address, :addresses]
+  end
 
   describe "Phoenix.HTML.FormData implementation" do
     test "converts context to form with params and errors" do
@@ -219,6 +228,27 @@ defmodule Zoi.FormDataTest do
 
       assert {"too small: must have at least %{count} character(s)", [type: :string, count: 5]} =
                second_form.errors[:street]
+    end
+
+    test "sets index on array item forms" do
+      schema =
+        Zoi.map(%{
+          addresses:
+            Zoi.array(
+              Zoi.map(%{
+                street: Zoi.string()
+              })
+            )
+        })
+        |> Zoi.Form.prepare()
+
+      params = %{"addresses" => [%{"street" => "First"}, %{"street" => "Second"}]}
+      ctx = Zoi.Form.parse(schema, params)
+      form = FormData.to_form(ctx, as: :user)
+
+      [first, second] = FormData.to_form(form.source, form, :addresses, [])
+      assert first.index == 0
+      assert second.index == 1
     end
   end
 
@@ -634,6 +664,45 @@ defmodule Zoi.FormDataTest do
       # Manually set parsed with string keys to test string key fallback
       ctx = %{ctx | parsed: %{"name" => "John"}}
       assert FormData.input_value(ctx, form, :name) == "John"
+    end
+
+    test "does not leak root field values into nested forms" do
+      schema =
+        Zoi.map(%{
+          name: Zoi.string(),
+          profile:
+            Zoi.map(%{
+              name: Zoi.string() |> Zoi.optional()
+            })
+        })
+        |> Zoi.Form.prepare()
+
+      ctx = Zoi.Form.parse(schema, %{"name" => "Root Name", "profile" => %{}})
+      assert ctx.valid?
+
+      form = FormData.to_form(ctx, as: :user)
+      [profile_form] = FormData.to_form(form.source, form, :profile, [])
+
+      assert Form.input_value(form, :name) == "Root Name"
+      assert Form.input_value(profile_form, :name) == nil
+    end
+
+    test "falls back to form.data default on nested form" do
+      schema =
+        Zoi.map(%{
+          profile:
+            Zoi.map(%{
+              bio: Zoi.string() |> Zoi.optional()
+            })
+            |> Zoi.optional()
+        })
+        |> Zoi.Form.prepare()
+
+      ctx = Zoi.Form.parse(schema, %{})
+      form = FormData.to_form(ctx, as: :user)
+      [profile_form] = FormData.to_form(form.source, form, :profile, default: %{bio: "Hello"})
+
+      assert Form.input_value(profile_form, :bio) == "Hello"
     end
   end
 
@@ -1492,9 +1561,15 @@ defmodule Zoi.FormDataTest do
       # user_form should have errors for its direct fields
       assert {:name, _} = List.keyfind(user_form.errors, :name, 0)
 
-      # Can create nested profile form
-      profile_forms = FormData.to_form(ctx, user_form, :profile, [])
-      assert is_list(profile_forms)
+      # Can create nested profile form with its own scoped errors and input value
+      [profile_form] = FormData.to_form(user_form.source, user_form, :profile, [])
+      assert {:age, _} = List.keyfind(profile_form.errors, :age, 0)
+      assert Form.input_value(profile_form, :age) == "invalid"
+      refute List.keyfind(user_form.errors, :age, 0)
+
+      # Also works when root ctx is passed directly with child form
+      [profile_form_via_root] = FormData.to_form(ctx, user_form, :profile, [])
+      assert {:age, _} = List.keyfind(profile_form_via_root.errors, :age, 0)
     end
   end
 
@@ -1590,13 +1665,24 @@ defmodule Zoi.FormDataTest do
 
       # Verify forms can be created for nested structures
       form = FormData.to_form(ctx, as: :company)
-      dept_forms = FormData.to_form(ctx, form, :departments, [])
-      assert dept_forms != []
+      dept_forms = FormData.to_form(form.source, form, :departments, [])
+      assert length(dept_forms) == 1
 
-      # Can access nested teams
-      first_dept = List.first(dept_forms)
-      team_forms = FormData.to_form(ctx, first_dept, :teams, [])
-      assert is_list(team_forms)
+      # Can access nested teams with proper indices, values, and scoped errors
+      [first_dept] = dept_forms
+      assert first_dept.index == 0
+
+      team_forms = FormData.to_form(first_dept.source, first_dept, :teams, [])
+      assert length(team_forms) == 2
+
+      [backend_team, bad_team] = team_forms
+      assert backend_team.index == 0
+      assert backend_team.errors == []
+      assert Form.input_value(backend_team, :name) == "Backend"
+
+      assert bad_team.index == 1
+      assert {:name, _} = List.keyfind(bad_team.errors, :name, 0)
+      assert Form.input_value(bad_team, :name) == "X"
     end
   end
 
@@ -1641,6 +1727,146 @@ defmodule Zoi.FormDataTest do
       item_forms = FormData.to_form(ctx, form_with_map, :items, [])
       assert length(item_forms) == 1
       assert List.first(item_forms).params == %{"name" => "test"}
+    end
+  end
+
+  describe "struct schemas" do
+    test "builds nested forms and errors for struct schemas" do
+      address_schema =
+        Zoi.struct(TestAddress, %{
+          street: Zoi.string() |> Zoi.min(3),
+          city: Zoi.string()
+        })
+
+      schema =
+        Zoi.struct(TestUser, %{
+          name: Zoi.string(),
+          address: address_schema,
+          addresses: Zoi.array(address_schema)
+        })
+        |> Zoi.Form.prepare()
+
+      params = %{
+        "name" => "Alice",
+        "address" => %{"street" => "No", "city" => "NYC"},
+        "addresses" => %{
+          "0" => %{"street" => "Main St", "city" => "NYC"},
+          "1" => %{"street" => "X", "city" => "LA"}
+        }
+      }
+
+      ctx = Zoi.Form.parse(schema, params)
+      refute ctx.valid?
+
+      form = FormData.to_form(ctx, as: :user)
+      assert Form.input_value(form, :name) == "Alice"
+
+      [address_form] = FormData.to_form(form.source, form, :address, [])
+      assert {:street, _} = List.keyfind(address_form.errors, :street, 0)
+      assert Form.input_value(address_form, :street) == "No"
+
+      address_forms = FormData.to_form(form.source, form, :addresses, [])
+      assert length(address_forms) == 2
+
+      [first, second] = address_forms
+      assert first.index == 0
+      assert first.errors == []
+      assert first.data == %TestAddress{street: "Main St", city: "NYC"}
+      assert Form.input_value(first, :street) == "Main St"
+
+      assert second.index == 1
+      assert {:street, _} = List.keyfind(second.errors, :street, 0)
+      assert Form.input_value(second, :street) == "X"
+    end
+
+    test "wraps single struct value as indexed array item" do
+      address_schema = Zoi.struct(TestAddress, %{street: Zoi.string()})
+
+      schema =
+        Zoi.struct(TestUser, %{
+          addresses: Zoi.array(address_schema)
+        })
+        |> Zoi.Form.prepare()
+
+      ctx = Zoi.Form.parse(schema, %{"addresses" => []})
+      form = %{FormData.to_form(ctx, as: :user) | data: %{addresses: %TestAddress{street: "Oak"}}}
+
+      [addr_form] = FormData.to_form(form.source, form, :addresses, [])
+      assert addr_form.index == 0
+      assert addr_form.data == %TestAddress{street: "Oak"}
+    end
+  end
+
+  describe "nullable fields" do
+    test "supports nullable and nullish nested objects and arrays" do
+      schema =
+        Zoi.map(%{
+          profile:
+            Zoi.map(%{
+              bio: Zoi.string() |> Zoi.min(5),
+              links: Zoi.array(Zoi.map(%{url: Zoi.string() |> Zoi.min(5)})) |> Zoi.optional()
+            })
+            |> Zoi.nullish(),
+          addresses:
+            Zoi.array(
+              Zoi.map(%{
+                street: Zoi.string() |> Zoi.min(3)
+              })
+            )
+            |> Zoi.nullable()
+        })
+        |> Zoi.Form.prepare()
+
+      params = %{
+        "profile" => %{
+          "bio" => "Hi",
+          "links" => %{"0" => %{"url" => "bad"}}
+        },
+        "addresses" => %{"0" => %{"street" => "Ok"}, "1" => %{"street" => "Main St"}}
+      }
+
+      ctx = Zoi.Form.parse(schema, params)
+      refute ctx.valid?
+
+      form = FormData.to_form(ctx, as: :user)
+
+      [profile_form] = FormData.to_form(form.source, form, :profile, [])
+      assert {:bio, _} = List.keyfind(profile_form.errors, :bio, 0)
+
+      [link_form] = FormData.to_form(profile_form.source, profile_form, :links, [])
+      assert link_form.index == 0
+      assert {:url, _} = List.keyfind(link_form.errors, :url, 0)
+
+      [first, second] = FormData.to_form(form.source, form, :addresses, [])
+      assert first.index == 0
+      assert {:street, _} = List.keyfind(first.errors, :street, 0)
+      assert second.index == 1
+      assert second.errors == []
+    end
+  end
+
+  describe "string-keyed schemas" do
+    test "supports string keys and binary field names" do
+      schema =
+        Zoi.map(%{
+          "items" => Zoi.array(Zoi.map(%{"title" => Zoi.string() |> Zoi.min(3)}))
+        })
+        |> Zoi.Form.prepare()
+
+      ctx = Zoi.Form.parse(schema, %{"items" => [%{"title" => "Hi"}, %{"title" => "Valid"}]})
+      refute ctx.valid?
+
+      form = FormData.to_form(ctx, as: :order)
+
+      [first, second] = FormData.to_form(form.source, form, :items, [])
+      assert first.index == 0
+      assert {"title", _} = List.keyfind(first.errors, "title", 0)
+      assert second.index == 1
+      assert second.errors == []
+
+      [first_bin, _] = FormData.to_form(form.source, form, "items", [])
+      assert first_bin.index == 0
+      assert {"title", _} = List.keyfind(first_bin.errors, "title", 0)
     end
   end
 end

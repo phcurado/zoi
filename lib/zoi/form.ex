@@ -61,7 +61,7 @@ defmodule Zoi.Form do
   end
 
   @doc """
-  Parses an object schema and returns the underlying `Zoi.Context`.
+  Parses a map or struct schema and returns the underlying `Zoi.Context`.
 
   The returned context keeps the params in `context.input`, even when validations fail,
   so it can be passed directly to `Phoenix.Component.to_form/2` or any `Phoenix.HTML`
@@ -73,17 +73,39 @@ defmodule Zoi.Form do
   """
   @spec parse(schema :: Zoi.schema(), input :: Zoi.input(), opts :: Zoi.options()) ::
           Zoi.Context.t()
-  def parse(%Zoi.Types.Map{} = obj, input, opts \\ []) do
-    # Normalize input to convert LiveView map arrays to lists
-    normalized_input = normalize_input(obj, input)
+  def parse(schema, input, opts \\ [])
 
-    obj
+  def parse(%Zoi.Types.Map{} = obj, input, opts) do
+    do_parse(obj, input, opts)
+  end
+
+  def parse(%Zoi.Types.Struct{} = struct, input, opts) do
+    do_parse(struct, input, opts)
+  end
+
+  defp do_parse(schema, input, opts) do
+    # Normalize input to convert LiveView map arrays to lists
+    normalized_input = normalize_input(schema, input)
+
+    schema
     |> Zoi.Context.new(normalized_input)
     |> Zoi.Context.parse(opts)
   end
 
   # Recursively normalize input based on schema structure
-  defp normalize_input(%Zoi.Types.Map{fields: fields}, input) when is_map(input) do
+  defp normalize_input(%Zoi.Types.Map{fields: fields}, input)
+       when is_list(fields) and is_map(input) and not is_struct(input) do
+    normalize_fields(fields, input)
+  end
+
+  defp normalize_input(%Zoi.Types.Struct{fields: fields}, input)
+       when is_list(fields) and is_map(input) and not is_struct(input) do
+    normalize_fields(fields, input)
+  end
+
+  defp normalize_input(_schema, input), do: input
+
+  defp normalize_fields(fields, input) do
     Enum.reduce(fields, input, fn {key, type}, acc ->
       key_str = to_string(key)
 
@@ -94,22 +116,30 @@ defmodule Zoi.Form do
     end)
   end
 
-  defp normalize_input(_schema, input), do: input
-
   defp normalize_value(%Zoi.Types.Array{inner: inner}, value)
        when is_list(value) or is_map(value) do
-    list = map_to_list(value)
-    Enum.map(list, &normalize_value(inner, &1))
+    value
+    |> map_to_list()
+    |> Enum.map(&normalize_value(inner, &1))
   end
 
   defp normalize_value(%Zoi.Types.Map{} = obj, value) when is_map(value) do
     normalize_input(obj, value)
   end
 
+  defp normalize_value(%Zoi.Types.Struct{} = struct, value) when is_map(value) do
+    normalize_input(struct, value)
+  end
+
+  defp normalize_value(%Zoi.Types.Union{schemas: schemas}, value) do
+    Enum.reduce(schemas, value, &normalize_value/2)
+  end
+
   defp normalize_value(_type, value), do: value
 
   # Convert LiveView's numeric-key map format to a list
   defp map_to_list(value) when is_list(value), do: value
+  defp map_to_list(%_{} = struct), do: [struct]
   defp map_to_list(%{} = map) when map_size(map) == 0, do: []
 
   defp map_to_list(map) when is_map(map) do

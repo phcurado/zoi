@@ -1,8 +1,12 @@
 defmodule Zoi.FormTest do
   use ExUnit.Case, async: true
 
+  defmodule TestAddress do
+    defstruct [:street, :tags]
+  end
+
   defmodule TestUser do
-    defstruct [:name]
+    defstruct [:name, :age, :address, :addresses]
   end
 
   describe "Zoi.Form.prepare/1" do
@@ -547,6 +551,82 @@ defmodule Zoi.FormTest do
 
       assert ctx.valid?
       assert ctx.parsed == %{items: [%{name: "test"}]}
+    end
+
+    test "normalizes struct schemas with nested arrays and structs" do
+      address_schema =
+        Zoi.struct(TestAddress, %{
+          street: Zoi.string(),
+          tags: Zoi.array(Zoi.string()) |> Zoi.optional()
+        })
+
+      schema =
+        Zoi.struct(TestUser, %{
+          name: Zoi.string(),
+          age: Zoi.integer(),
+          address: address_schema |> Zoi.nullable(),
+          addresses: Zoi.array(address_schema) |> Zoi.nullish()
+        })
+        |> Zoi.Form.prepare()
+
+      params = %{
+        "name" => "Alice",
+        "age" => "30",
+        "address" => %{"street" => "Main St", "tags" => %{"0" => "home", "1" => "primary"}},
+        "addresses" => %{
+          "0" => %{"street" => "Oak Ave", "tags" => %{"0" => "work"}},
+          "1" => %{"street" => "Pine Rd"}
+        }
+      }
+
+      ctx = Zoi.Form.parse(schema, params)
+
+      assert ctx.valid?
+
+      assert ctx.parsed == %TestUser{
+               name: "Alice",
+               age: 30,
+               address: %TestAddress{street: "Main St", tags: ["home", "primary"]},
+               addresses: [
+                 %TestAddress{street: "Oak Ave", tags: ["work"]},
+                 %TestAddress{street: "Pine Rd"}
+               ]
+             }
+
+      assert ctx.input["address"]["tags"] == ["home", "primary"]
+      assert length(ctx.input["addresses"]) == 2
+    end
+
+    test "parses struct input directly" do
+      schema =
+        Zoi.struct(TestUser, %{
+          name: Zoi.string(),
+          age: Zoi.integer()
+        })
+        |> Zoi.Form.prepare()
+
+      ctx = Zoi.Form.parse(schema, %TestUser{name: "Alice", age: 30})
+
+      assert ctx.valid?
+      assert ctx.parsed == %TestUser{name: "Alice", age: 30}
+    end
+
+    test "wraps single struct value for array field" do
+      schema =
+        Zoi.map(%{
+          addresses:
+            Zoi.array(
+              Zoi.struct(TestAddress, %{
+                street: Zoi.string()
+              })
+            )
+        })
+        |> Zoi.Form.prepare()
+
+      ctx = Zoi.Form.parse(schema, %{"addresses" => %TestAddress{street: "Main St"}})
+
+      assert ctx.valid?
+      assert ctx.parsed == %{addresses: [%TestAddress{street: "Main St"}]}
     end
   end
 end

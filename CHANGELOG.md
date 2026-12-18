@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Added
+
+- `Zoi.Form` now supports `Zoi.struct/3` schemas and nullable/nullish nested fields
+- `Zoi.Form` now supports nested maps, structs and arrays at any depth
+
+### Fixed
+
+- Set `index` on array item forms in `Phoenix.HTML.FormData`
+- Prevent root fields from leaking into nested forms in `input_value/3`
+
 ## 0.20.0 - 2026-11-22
 
 ### Added
