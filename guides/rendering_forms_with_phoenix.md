@@ -29,7 +29,7 @@ def mount(_params, _session, socket) do
   params = %{}  # Start with empty form
   ctx = Zoi.Form.parse(@user_schema, params)
 
-  {:ok, assign(socket, to_form(ctx, as: :user)}
+  {:ok, assign(socket, form: to_form(ctx, as: :user))}
 end
 
 def render(assigns) do
@@ -310,3 +310,118 @@ end
 ```
 
 The Ecto schema might not always represent the form structure you created with Zoi, so depending on your use case, you need to map fields accordingly.
+
+## 9. Migrating from Ecto Embedded Schemas
+
+You can nest maps, structs, and arrays as deeply as your form needs. For example, if you have an Ecto `embedded_schema` form with nested embeds:
+
+```elixir
+defmodule MyApp.OrderForm do
+  use Ecto.Schema
+
+  embedded_schema do
+    field :email, :string
+
+    embeds_one :shipping_address, Address do
+      field :street, :string
+      field :zip, :string
+    end
+
+    embeds_many :items, Item do
+      field :sku, :string
+      field :quantity, :integer
+
+      embeds_many :notes, Note do
+        field :text, :string
+      end
+    end
+  end
+end
+```
+
+You can write the same form in Zoi with `Zoi.map/2` (or `Zoi.struct/3` if you want structs back):
+
+```elixir
+defmodule MyApp.OrderForm do
+  @address_schema Zoi.map(%{
+                    street: Zoi.string() |> Zoi.min(5),
+                    zip: Zoi.string() |> Zoi.length(5)
+                  })
+
+  @item_schema Zoi.map(%{
+                 sku: Zoi.string() |> Zoi.min(1),
+                 quantity: Zoi.integer() |> Zoi.min(1),
+                 notes: Zoi.array(Zoi.map(%{text: Zoi.string() |> Zoi.min(1)})) |> Zoi.optional()
+               })
+
+  @schema Zoi.map(%{
+            email: Zoi.email(),
+            shipping_address: @address_schema,
+            items: Zoi.array(@item_schema) |> Zoi.min(1)
+          })
+          |> Zoi.Form.prepare()
+
+  def parse(params), do: Zoi.Form.parse(@schema, params)
+end
+```
+
+### Rendering nested `<.inputs_for>`
+
+Each `<.inputs_for>` gets its own errors, input values, and `index`:
+
+```heex
+<.form for={@form} phx-change="validate" phx-submit="save">
+  <.input field={@form[:email]} label="Email" />
+
+  <.inputs_for :let={address} field={@form[:shipping_address]}>
+    <.input field={address[:street]} label="Street" />
+    <.input field={address[:zip]} label="ZIP" />
+  </.inputs_for>
+
+  <.inputs_for :let={item} field={@form[:items]}>
+    <.input field={item[:sku]} label="SKU" />
+    <.input field={item[:quantity]} type="number" label="Quantity" />
+
+    <.inputs_for :let={note} field={item[:notes]}>
+      <.input field={note[:text]} label="Note" />
+    </.inputs_for>
+
+    <.button type="button" phx-click="remove_item" phx-value-index={item.index}>
+      Remove item
+    </.button>
+  </.inputs_for>
+
+  <.button>Place Order</.button>
+</.form>
+```
+
+### Wiring into LiveView
+
+```elixir
+def mount(_params, _session, socket) do
+  ctx = MyApp.OrderForm.parse(%{"shipping_address" => %{}, "items" => [%{}]})
+  {:ok, assign(socket, form: to_form(ctx, as: :order))}
+end
+
+def handle_event("validate", %{"order" => params}, socket) do
+  ctx = MyApp.OrderForm.parse(params)
+  {:noreply, assign(socket, form: to_form(ctx, as: :order, action: :validate))}
+end
+
+def handle_event("save", %{"order" => params}, socket) do
+  ctx = MyApp.OrderForm.parse(params)
+
+  if ctx.valid? do
+    case Orders.place_order(ctx.parsed) do
+      {:ok, order} ->
+        {:noreply, push_navigate(socket, to: ~p"/orders/#{order}")}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        ctx = add_changeset_errors(changeset, ctx)
+        {:noreply, assign(socket, form: to_form(ctx, as: :order, action: :validate))}
+    end
+  else
+    {:noreply, assign(socket, form: to_form(ctx, as: :order, action: :validate))}
+  end
+end
+```
