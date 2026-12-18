@@ -2,12 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## 0.20.1 - 2026-12-18
 
 ### Added
 
 - `Zoi.Form` now supports `Zoi.struct/3` schemas and nullable/nullish nested fields
 - `Zoi.Form` now supports nested maps, structs and arrays at any depth
+
+### Changed
+
+- Improve parsing performance
 
 ### Fixed
 
