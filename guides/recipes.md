@@ -1,6 +1,6 @@
 # Recipes
 
-- [Using `Zoi.map/2` with string or atom keys](#using-zoijobject2-with-string-or-atom-keys)
+- [Using `Zoi.map/2` with string or atom keys](#using-zoimap2-with-string-or-atom-keys)
 - [Applying coercion globally in the schema](#applying-coercion-globally-in-the-schema)
 - [Applying nullable or nullish or optional globally in the schema](#applying-nullable-or-nullish-or-optional-globally-in-the-schema)
 - [Generalizing types](#generalizing-types)
